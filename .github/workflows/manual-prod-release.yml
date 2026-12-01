@@ -1,0 +1,138 @@
+name: Manual Production Release
+run-name: Manual prod release - ${{ github.event.inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., v1.0.68)'
+        required: true
+        type: string
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  step-1-tag-commit:
+    name: "Step 1: Tag Commit"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.validate-version.outputs.version }}
+    
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: validate version format
+        id: validate-version
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [[ ! $VERSION =~ ^v[0-9]+(\.[0-9]+){2}$ ]]; then
+            echo "ERROR: Version must be in format v1.0.0"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "[INFO] Validated version: $VERSION"
+
+      - name: tag commit with version
+        env:
+          VERSION: ${{ steps.validate-version.outputs.version }}
+        run: |
+          git config --global user.name 'github-actions'
+          git config --global user.email 'github-actions@github.com'
+          
+          if git rev-parse "$VERSION" >/dev/null 2>&1; then
+            echo "ERROR: Tag $VERSION already exists"
+            exit 1
+          fi
+          
+          git tag "$VERSION"
+          git push --tags
+          echo "[INFO] Tagged commit as $VERSION"
+
+  step-2-create-draft-release:
+    name: "Step 2: Create Draft Release"
+    runs-on: ubuntu-latest
+    needs: step-1-tag-commit
+    
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.step-1-tag-commit.outputs.version }}
+
+      - name: create draft release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.step-1-tag-commit.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --draft \
+            --generate-notes \
+            --title "Release $VERSION"
+          
+          echo "[INFO] Created draft release for $VERSION"
+
+  step-3-publish-and-deploy:
+    name: "Step 3: Publish & Deploy (Approval Required)"
+    runs-on: ubuntu-latest
+    needs: step-2-create-draft-release
+    environment: prod
+    
+    permissions:
+      id-token: write
+      contents: write
+    
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: configure aws credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_ASSUME_ROLE_NAME }}
+          role-session-name: ${{ vars.PROJECT_NAME }}-prod-release-deploy
+          role-duration-seconds: 3600
+          role-skip-session-tagging: true
+
+      - name: verify UAT deployment
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          
+          # Query DynamoDB to verify artifact was deployed to UAT
+          RESPONSE=$(aws dynamodb get-item \
+            --table-name uat-deployments \
+            --key "{\"version\":{\"S\":\"$VERSION\"}}" \
+            --region ${{ env.AWS_REGION }} \
+            --output json)
+          
+          # Check if item exists
+          if echo "$RESPONSE" | jq -e '.Item' > /dev/null 2>&1; then
+            STATUS=$(echo "$RESPONSE" | jq -r '.Item.deploymentStatus.S')
+            echo "[INFO] Found UAT deployment for $VERSION with status: $STATUS"
+            
+            # Check if status is approved for production
+            if [[ "$STATUS" == "DEPLOYED" ]] || [[ "$STATUS" == "APPROVED" ]]; then
+              echo "[INFO] ✓ Artifact $VERSION is approved for production deployment"
+            else
+              echo "[ERROR] Artifact $VERSION has status '$STATUS' - cannot deploy to production"
+              exit 1
+            fi
+          else
+            echo "[ERROR] No UAT deployment found for version $VERSION"
+            exit 1
+          fi
+
+      - name: publish release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          gh release edit "$VERSION" --draft=false
+          echo "[INFO] Published release $VERSION"
+          echo "[INFO] Deploy workflow will automatically trigger via release event"
