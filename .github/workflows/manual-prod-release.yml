@@ -100,6 +100,34 @@ jobs:
           role-duration-seconds: 3600
           role-skip-session-tagging: true
 
+      - name: verify UAT deployment
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          
+          # Query DynamoDB to verify artifact was deployed to UAT
+          RESPONSE=$(aws dynamodb get-item \
+            --table-name uat-deployments \
+            --key "{\"version\":{\"S\":\"$VERSION\"}}" \
+            --region ${{ env.AWS_REGION }} \
+            --output json)
+          
+          # Check if item exists
+          if echo "$RESPONSE" | jq -e '.Item' > /dev/null 2>&1; then
+            STATUS=$(echo "$RESPONSE" | jq -r '.Item.deploymentStatus.S')
+            echo "[INFO] Found UAT deployment for $VERSION with status: $STATUS"
+            
+            # Check if status is approved for production
+            if [[ "$STATUS" == "DEPLOYED" ]] || [[ "$STATUS" == "APPROVED" ]]; then
+              echo "[INFO] ✓ Artifact $VERSION is approved for production deployment"
+            else
+              echo "[ERROR] Artifact $VERSION has status '$STATUS' - cannot deploy to production"
+              exit 1
+            fi
+          else
+            echo "[ERROR] No UAT deployment found for version $VERSION"
+            exit 1
+          fi
+
       - name: publish release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
