@@ -64,6 +64,7 @@ app.use(
     credentials: true,
   }),
   express.json(),
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call
   expressMiddleware(server, {
     context: async ({ req, res }) => {
       try {
@@ -80,10 +81,11 @@ app.use(
           ]);
           startTime = dayjs();
         }
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
         return { req, res, headers, db, apiKeyAuth, kysely };
-      } catch (e) {
-        logger.error(e);
-        throw e;
+      } catch (error) {
+        logger.error(error);
+        throw error;
       }
     },
   }),
