@@ -1,138 +1,203 @@
 name: Manual Production Release
-run-name: Manual prod release - ${{ github.event.inputs.version }}
+run-name: Production release ${{ inputs.version }}
 
 on:
+  # checkov:skip=CKV_GHA_7:Production release deploys the existing artefacts currently in UAT without building code.
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g., v1.0.68)'
+        description: Release version currently deployed to UAT (vX.Y.Z)
         required: true
         type: string
 
-env:
-  AWS_REGION: ${{ vars.AWS_REGION }}
+permissions: {}
 
-permissions:
-  id-token: write
-  contents: write
+concurrency:
+  group: abods-production-release
+  cancel-in-progress: false
+
+env:
+  ARTEFACT_BUCKET: bods-artefact-store
+  ARTEFACT_MANIFEST_TABLE: bods-artefact-manifest
 
 jobs:
-  step-1-tag-commit:
-    name: "Step 1: Tag Commit"
+  resolve:
+    name: Validate release is in UAT
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.validate-version.outputs.version }}
-    
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-
-      - name: validate version format
-        id: validate-version
-        run: |
-          VERSION="${{ github.event.inputs.version }}"
-          if [[ ! $VERSION =~ ^v[0-9]+(\.[0-9]+){2}$ ]]; then
-            echo "ERROR: Version must be in format v1.0.0"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "[INFO] Validated version: $VERSION"
-
-      - name: tag commit with version
-        env:
-          VERSION: ${{ steps.validate-version.outputs.version }}
-        run: |
-          git config --global user.name 'github-actions'
-          git config --global user.email 'github-actions@github.com'
-          
-          if git rev-parse "$VERSION" >/dev/null 2>&1; then
-            echo "ERROR: Tag $VERSION already exists"
-            exit 1
-          fi
-          
-          git tag "$VERSION"
-          git push --tags
-          echo "[INFO] Tagged commit as $VERSION"
-
-  step-2-create-draft-release:
-    name: "Step 2: Create Draft Release"
-    runs-on: ubuntu-latest
-    needs: step-1-tag-commit
-    
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.step-1-tag-commit.outputs.version }}
-
-      - name: create draft release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.step-1-tag-commit.outputs.version }}
-        run: |
-          gh release create "$VERSION" \
-            --draft \
-            --generate-notes \
-            --title "Release $VERSION"
-          
-          echo "[INFO] Created draft release for $VERSION"
-
-  step-3-publish-and-deploy:
-    name: "Step 3: Publish & Deploy (Approval Required)"
-    runs-on: ubuntu-latest
-    needs: step-2-create-draft-release
-    environment: prod
-    
+    timeout-minutes: 10
     permissions:
       id-token: write
-      contents: write
-    
+    outputs:
+      backend_artefact: ${{ steps.uat.outputs.backend }}
+      frontend_artefact: ${{ steps.uat.outputs.frontend }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
-      - name: checkout
-        uses: actions/checkout@v4
-
-      - name: configure aws credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-region: ${{ env.AWS_REGION }}
-          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_ASSUME_ROLE_NAME }}
-          role-session-name: ${{ vars.PROJECT_NAME }}-prod-release-deploy
-          role-duration-seconds: 3600
-          role-skip-session-tagging: true
-
-      - name: verify UAT deployment
+      - name: validate version format
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ github.event.inputs.version }}"
-          
-          # Query DynamoDB to verify artifact was deployed to UAT
-          RESPONSE=$(aws dynamodb get-item \
-            --table-name uat-deployments \
-            --key "{\"version\":{\"S\":\"$VERSION\"}}" \
-            --region ${{ env.AWS_REGION }} \
-            --output json)
-          
-          # Check if item exists
-          if echo "$RESPONSE" | jq -e '.Item' > /dev/null 2>&1; then
-            STATUS=$(echo "$RESPONSE" | jq -r '.Item.deploymentStatus.S')
-            echo "[INFO] Found UAT deployment for $VERSION with status: $STATUS"
-            
-            # Check if status is approved for production
-            if [[ "$STATUS" == "DEPLOYED" ]] || [[ "$STATUS" == "APPROVED" ]]; then
-              echo "[INFO] ✓ Artifact $VERSION is approved for production deployment"
-            else
-              echo "[ERROR] Artifact $VERSION has status '$STATUS' - cannot deploy to production"
-              exit 1
-            fi
-          else
-            echo "[ERROR] No UAT deployment found for version $VERSION"
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must be in the format vX.Y.Z"
             exit 1
           fi
 
+      - name: configure aws credentials (artefact repository)
+        uses: aws-actions/configure-aws-credentials@e7f100cf4c008499ea8adda475de1042d6975c7b # v6.2.0
+        with:
+          aws-region: eu-west-2
+          role-to-assume: ${{ secrets.ARTEFACT_STORE_ROLE_ARN }}
+          role-session-name: abods-production-release-resolve
+          role-skip-session-tagging: true
+
+      - name: read deployed UAT backend
+        id: backend-manifest
+        uses: department-for-transport-BODS/.github/actions/read-artefact-manifest@v1
+        with:
+          table: ${{ env.ARTEFACT_MANIFEST_TABLE }}
+          service_artefact: abods-backend
+          environment: uat
+          region: eu-west-2
+
+      - name: read deployed UAT frontend
+        id: frontend-manifest
+        uses: department-for-transport-BODS/.github/actions/read-artefact-manifest@v1
+        with:
+          table: ${{ env.ARTEFACT_MANIFEST_TABLE }}
+          service_artefact: abods-frontend
+          environment: uat
+          region: eu-west-2
+
+      - name: verify requested version is deployed to UAT
+        id: uat
+        env:
+          VERSION: ${{ inputs.version }}
+          BACKEND_ARTEFACT: ${{ steps.backend-manifest.outputs.version }}
+          FRONTEND_ARTEFACT: ${{ steps.frontend-manifest.outputs.version }}
+        run: |
+          set -euo pipefail
+          for component in backend frontend; do
+            artefact="$BACKEND_ARTEFACT"
+            if [[ "$component" == frontend ]]; then
+              artefact="$FRONTEND_ARTEFACT"
+            fi
+            if [[ ! "$artefact" =~ ^abods_${component}_((sandbox|dev|test|uat)_)?(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "::error::No valid $component artefact is recorded for UAT"
+              exit 1
+            fi
+            if [[ "${BASH_REMATCH[3]}" != "$VERSION" ]]; then
+              echo "::error::UAT has $component ${BASH_REMATCH[3]}, not $VERSION. Only the release deployed to UAT can be released to production"
+              exit 1
+            fi
+            echo "$component=$artefact" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: resolve release build commit
+        id: commit
+        env:
+          BACKEND_ARTEFACT: ${{ steps.uat.outputs.backend }}
+          FRONTEND_ARTEFACT: ${{ steps.uat.outputs.frontend }}
+        run: |
+          set -euo pipefail
+          backend_commit=$(aws s3 cp "s3://$ARTEFACT_BUCKET/$BACKEND_ARTEFACT/build-info.json" - | jq -er '.commit')
+          frontend_commit=$(aws s3 cp "s3://$ARTEFACT_BUCKET/$FRONTEND_ARTEFACT/build-info.json" - | jq -er '.commit')
+          if [[ ! "$backend_commit" =~ ^[0-9a-f]{40}$ || "$backend_commit" != "$frontend_commit" ]]; then
+            echo "::error::UAT backend and frontend artefacts were not built from the same commit"
+            exit 1
+          fi
+          echo "commit=$backend_commit" >> "$GITHUB_OUTPUT"
+
+  tag:
+    name: "Verify release tag"
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: checkout repository and tags
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: verify tag is on the UAT build commit
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! tagged_commit=$(git rev-parse --verify --quiet "refs/tags/${VERSION}^{commit}"); then
+            echo "::error::Tag $VERSION does not exist. build on merge creates it; for older builds, tag the UAT build commit $COMMIT manually"
+            exit 1
+          fi
+          if [[ "$tagged_commit" != "$COMMIT" ]]; then
+            echo "::error::Tag $VERSION is on $tagged_commit, not the UAT build commit $COMMIT"
+            exit 1
+          fi
+          echo "[INFO] Tag $VERSION is on the UAT build commit $COMMIT"
+
+  draft-release:
+    name: "Create draft release"
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if is_draft=$(gh release view "$VERSION" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [[ "$is_draft" != true ]]; then
+              echo "::error::Release $VERSION has already been published"
+              exit 1
+            fi
+            echo "[INFO] Draft release $VERSION already exists"
+            exit 0
+          fi
+          gh release create "$VERSION" --draft --verify-tag --generate-notes --title "Release $VERSION"
+          echo "[INFO] Created draft release $VERSION. Review it before approving the production deployment"
+
+  deploy:
+    name: "Deploy to production"
+    needs:
+      - resolve
+      - draft-release
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/deploy-artefacts.yml
+    with:
+      backend_artefact: ${{ needs.resolve.outputs.backend_artefact }}
+      frontend_artefact: ${{ needs.resolve.outputs.frontend_artefact }}
+      expected_commit: ${{ needs.resolve.outputs.commit }}
+      is_promotion: true
+      source_environment: uat
+      environment: prod
+    secrets:
+      ARTEFACT_STORE_ROLE_ARN: ${{ secrets.ARTEFACT_STORE_ROLE_ARN }}
+      MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
+      ANALYTICS_ID: ${{ secrets.ANALYTICS_ID }}
+
+  publish:
+    name: "Publish release"
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
       - name: publish release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
         run: |
-          gh release edit "$VERSION" --draft=false
+          set -euo pipefail
+          gh release edit "$VERSION" --draft=false --latest
           echo "[INFO] Published release $VERSION"
-          echo "[INFO] Deploy workflow will automatically trigger via release event"

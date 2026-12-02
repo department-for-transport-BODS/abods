@@ -12,11 +12,11 @@ We maintain 5 environments in our deployment pipeline:
 | `dev`       | None (Promote workflow)                                                                                  | Development             | Promoted from sandbox           |
 | `test`      | None (Promote workflow)                                                                                  | Testing                 | Promoted from dev               |
 | `uat`       | None (Promote workflow)                                                                                  | User Acceptance Testing | Promoted from test              |
-| `prod`      | None (deployed using [GitHub Releases](https://github.com/department-for-transport-BODS/abods/releases)) | Production              | Live environment                |
+| `prod`      | None (Manual Production Release workflow)                                                                | Production              | Live Environment - Artefact Released after UAT confirmation               |
 
 ## Deployment to Sandbox
 
-The sandbox branch is the default branch and our primary development branch. Merging a pull request triggers **build on merge**, which builds artefacts in `bods-artefact-store` and deploys them using **deploy artefacts**. Increment [VERSION](../VERSION) before merging. The sandbox-only manual **deploy artefacts** workflow can also redeploy matching backend and frontend artefacts.
+The sandbox branch is the default branch and our primary development branch. Merging a pull request triggers **build on merge**, which tags the merged commit with the [VERSION](../VERSION), builds artefacts in `bods-artefact-store` and deploys them using **deploy artefacts**. Increment [VERSION](../VERSION) before merging. The sandbox-only manual **deploy artefacts** workflow can also redeploy matching backend and frontend artefacts.
 
 > [!IMPORTANT]
 > Database migrations will not be applied automatically in sandbox - you must connect to the database and run changes manually
@@ -51,9 +51,28 @@ Promotion deploys the same release version to each environment without rebuildin
 
 Each target GitHub environment must provide `AWS_ACCOUNT_ID`, `AWS_ASSUME_ROLE_NAME`, `DEPLOYMENT_ARTEFACTS_S3_BUCKET`, `DEPLOYMENT_ARTEFACTS_KMS_KEY_ID`, `PROJECT_NAME`, `MAPBOX_STYLE` and `MAPBOX_SATELLITE_STYLE`, plus the `MAPBOX_TOKEN` and `ANALYTICS_ID` secrets. The repository must provide `AWS_REGION` and the `ARTEFACT_STORE_ROLE_ARN` secret. The artefact-store role needs S3/KMS read access and DynamoDB read/write access in `eu-west-2`; target roles need deployment-bucket S3/KMS access and the existing SAM, SSM and CloudFront permissions.
 
-`sandbox` and production are not promotion targets. The legacy **deploy application** workflow now handles production only; branch pushes and `automated-deploy-dev` dispatches no longer deploy non-production environments. Existing build workflows are unchanged, and manual deployments through **deploy artefacts** remain sandbox-only.
+`sandbox` and production are not promotion targets. Production is released from UAT using **Manual Production Release** below. Existing build workflows are unchanged, and manual deployments through **deploy artefacts** remain sandbox-only.
 
-#### Deploy to DEV
+#### Deploy to PRODUCTION
+
+> [!IMPORTANT]
+>
+> Complete a team go/no-go discussion before production deployment.
+
+1. Open the [Manual Production Release workflow](https://github.com/department-for-transport-BODS/abods/actions/workflows/manual-prod-release.yml) and select **Run workflow** on the default branch.
+2. Enter the **version** currently deployed to UAT, for example `v1.2.3`.
+3. The workflow reads the UAT backend and frontend entries in `bods-artefact-manifest`. It fails before making any changes unless both match the requested version and were built from the same commit.
+4. **Step 1** checks that the version tag is on that build commit. **build on merge** creates the tag when it builds the version, so later merges do not affect it.
+5. **Step 2** creates a draft [GitHub release](https://github.com/department-for-transport-BODS/abods/releases) with generated release notes. Review the draft while the deployment waits for approval.
+6. **Step 3** waits for approval through the `prod` environment's approval gate. After approval it checks that UAT still has the same artefacts, then deploys them to production using **deploy artefacts**. That workflow verifies they match the tagged commit and updates the `prod` entries in `bods-artefact-manifest`. After a successful deployment the release is published.
+
+A failed deployment leaves the release in draft and does not update the manifest. The workflow can be re-run for the same version. The `prod` GitHub environment needs the configuration and AWS permissions described under **Promote to DEV, TEST and UAT**.
+
+#### Legacy production release
+
+The steps below build legacy production artefacts from the `dev` branch and deploy them with **deploy application**. They are only needed for [Production Hotfixes](#production-hotfixes) until the legacy workflows are removed.
+
+##### Deploy to DEV
 
 After UAT approval, merge the approved sandbox code into the `dev` branch to build production release artefacts. This step does not deploy to the DEV environment; use the Promote workflow above for that.
 
@@ -78,12 +97,12 @@ After UAT approval, merge the approved sandbox code into the `dev` branch to bui
 >
 > Wait for the **build application** workflow to complete before deploying to production. It creates the production deployment artefacts and a tag based on the [VERSION](../VERSION) file.
 
-#### Deploy to PRODUCTION
+##### Deploy legacy release to PRODUCTION
 
 > [!IMPORTANT]
 >
 > - Complete a team go/no-go discussion before production deployment
-> - Production continues to use legacy release artefacts and version tags created by the existing dev-branch **build application** workflow. Promotion does not create these artefacts or tags.
+> - This path uses legacy release artefacts and version tags created by the existing dev-branch **build application** workflow. Promotion does not create these artefacts or tags.
 
 1. Complete **Deploy to DEV** above and wait for the production artefacts and version tag to be created successfully.
 2. Create a [new GitHub release](https://github.com/department-for-transport-BODS/abods/releases/new) from that tag.
@@ -109,20 +128,18 @@ Use **Hotfix** only when an explicitly selected release must bypass normal promo
 ### Prepare a Hotfix release
 
 1. Make the hotfix changes and increment [VERSION](../VERSION) to an unused release version.
-2. Merge the changes into `sandbox` and wait for **build on merge** to succeed.
-3. Create and push a Git tag matching that version, pointing to the exact sandbox commit built by that workflow. **build on merge** does not create the tag automatically.
+2. Merge the changes into `sandbox` and wait for **build on merge** to succeed. It tags the built commit with the version.
+3. Follow **Run a Hotfix** below to deploy directly to `dev`, `test` or `uat`, without first deploying to preceding environments.
 
-   Copy the commit SHA from the successful **build on merge** run, then run:
+Builds from before **build on merge** created tags need a tag created manually. Copy the commit SHA from the successful **build on merge** run, then run:
 
-   ```bash
-   git fetch origin --tags
-   git tag -a v1.2.3 <built-commit-sha> -m "Release v1.2.3"
-   git push origin refs/tags/v1.2.3
-   ```
+```bash
+git fetch origin --tags
+git tag -a v1.2.3 <built-commit-sha> -m "Release v1.2.3"
+git push origin refs/tags/v1.2.3
+```
 
-   Replace `v1.2.3` with the version in [VERSION](../VERSION) at that commit, and `<built-commit-sha>` with the copied SHA. Do not assume the latest sandbox commit is still the one built, and do not move or overwrite an existing tag. Pushing the tag does not deploy it.
-
-4. Follow **Run a Hotfix** below to deploy directly to `dev`, `test` or `uat`, without first deploying to preceding environments.
+Replace `v1.2.3` with the version in [VERSION](../VERSION) at that commit, and `<built-commit-sha>` with the copied SHA. Do not assume the latest sandbox commit is still the one built, and do not move or overwrite an existing tag. Pushing the tag does not deploy it.
 
 A separate hotfix build workflow is not required for this path. A feature-branch build through **build application** alone is not sufficient because it produces legacy artefacts.
 
@@ -183,7 +200,7 @@ This will trigger the [build workflow](https://github.com/department-for-transpo
 
 ### Deploy Hotfix to Production
 
-Follow the regular [Deploy to PRODUCTION](#deploy-to-production) steps above.
+Follow the [Legacy production release](#legacy-production-release) steps above.
 
 ### Cleanup After Hotfix
 
