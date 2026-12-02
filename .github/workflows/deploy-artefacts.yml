@@ -43,6 +43,11 @@ on:
         required: false
         default: ""
         type: string
+      source_environment:
+        description: Require both artefacts to still be deployed to this environment when the deployment is approved
+        required: false
+        default: ""
+        type: string
     secrets:
       ARTEFACT_STORE_ROLE_ARN:
         required: true
@@ -88,9 +93,9 @@ jobs:
             exit 1
           fi
           case "$ENVIRONMENT" in
-            sandbox|dev|test|uat) ;;
+            sandbox|dev|test|uat|prod) ;;
             *)
-              echo "::error::Only sandbox, dev, test and uat deployments are supported"
+              echo "::error::Only sandbox, dev, test, uat and prod deployments are supported"
               exit 1
               ;;
           esac
@@ -213,6 +218,38 @@ jobs:
           role-session-name: abods-${{ env.ENVIRONMENT }}-artefacts-download
           role-skip-session-tagging: true
 
+      - name: read ${{ inputs.source_environment }} backend
+        id: source-backend
+        if: ${{ inputs.source_environment != '' }}
+        uses: department-for-transport-BODS/.github/actions/read-artefact-manifest@v1
+        with:
+          table: ${{ env.ARTEFACT_MANIFEST_TABLE }}
+          service_artefact: abods-backend
+          environment: ${{ inputs.source_environment }}
+          region: eu-west-2
+
+      - name: read ${{ inputs.source_environment }} frontend
+        id: source-frontend
+        if: ${{ inputs.source_environment != '' }}
+        uses: department-for-transport-BODS/.github/actions/read-artefact-manifest@v1
+        with:
+          table: ${{ env.ARTEFACT_MANIFEST_TABLE }}
+          service_artefact: abods-frontend
+          environment: ${{ inputs.source_environment }}
+          region: eu-west-2
+
+      - name: verify artefacts are still deployed to ${{ inputs.source_environment }}
+        if: ${{ inputs.source_environment != '' }}
+        env:
+          SOURCE_ENVIRONMENT: ${{ inputs.source_environment }}
+          SOURCE_BACKEND: ${{ steps.source-backend.outputs.version }}
+          SOURCE_FRONTEND: ${{ steps.source-frontend.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_BACKEND" != "$BACKEND_ARTEFACT" || "$SOURCE_FRONTEND" != "$FRONTEND_ARTEFACT" ]]; then
+            echo "::error::$SOURCE_ENVIRONMENT now has $SOURCE_BACKEND and $SOURCE_FRONTEND, not $BACKEND_ARTEFACT and $FRONTEND_ARTEFACT"
+            exit 1
+          fi
       - name: download release artefacts
         working-directory: ${{ runner.temp }}
         env:

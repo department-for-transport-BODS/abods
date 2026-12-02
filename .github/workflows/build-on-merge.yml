@@ -29,7 +29,7 @@ jobs:
 
     permissions:
       id-token: write
-      contents: read
+      contents: write
 
     steps:
       - name: validate artefact repository configuration
@@ -102,6 +102,24 @@ jobs:
           done
 
           echo "[INFO] Version ${VERSION} is available for: ${TARGET_ENVS}"
+
+      # Tag now, while this commit is still the branch head: GITHUB_TOKEN cannot tag an older commit later.
+      - name: tag build commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          if tagged_commit=$(git rev-parse --verify --quiet "refs/tags/${VERSION}^{commit}"); then
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag ${VERSION} already exists on ${tagged_commit}. Increment VERSION to build a new release"
+              exit 1
+            fi
+            echo "[INFO] Tag ${VERSION} already points to this commit"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${VERSION}" -f sha="$GITHUB_SHA" > /dev/null
+          echo "[INFO] Tagged ${GITHUB_SHA} as ${VERSION}"
 
   backend:
     runs-on: ubuntu-latest
