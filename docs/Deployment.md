@@ -6,13 +6,13 @@ This guide describes the deployment process across all environments in our CI/CD
 
 We maintain 5 environments in our deployment pipeline:
 
-| Environment | Branch                                                                                                   | Purpose                 | Notes                           |
-| ----------- | -------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------- |
-| `sandbox`   | `sandbox`                                                                                                | Development testing     | Primary development environment |
-| `dev`       | None (Promote workflow)                                                                                  | Development             | Promoted from sandbox           |
-| `test`      | None (Promote workflow)                                                                                  | Testing                 | Promoted from dev               |
-| `uat`       | None (Promote workflow)                                                                                  | User Acceptance Testing | Promoted from test              |
-| `prod`      | None (Manual Production Release workflow)                                                                | Production              | Live Environment - Artefact Released after UAT confirmation               |
+| Environment | Branch                                    | Purpose                 | Notes                                         |
+| ----------- | ----------------------------------------- | ----------------------- | --------------------------------------------- |
+| `sandbox`   | `sandbox`                                 | Development testing     | Primary development environment               |
+| `dev`       | None (Promote workflow)                   | Development             | Promoted from sandbox                         |
+| `test`      | None (Promote workflow)                   | Testing                 | Promoted from dev                             |
+| `uat`       | None (Promote workflow)                   | User Acceptance Testing | Promoted from test                            |
+| `prod`      | None (Manual Production Release workflow) | Production              | Live environment; released after UAT approval |
 
 ## Deployment to Sandbox
 
@@ -53,7 +53,7 @@ Each target GitHub environment must provide `AWS_ACCOUNT_ID`, `AWS_ASSUME_ROLE_N
 
 `sandbox` and production are not promotion targets. Production is released from UAT using **Manual Production Release** below. Existing build workflows are unchanged, and manual deployments through **deploy artefacts** remain sandbox-only.
 
-#### Deploy to PRODUCTION
+### Deploy to PRODUCTION
 
 > [!IMPORTANT]
 >
@@ -62,9 +62,14 @@ Each target GitHub environment must provide `AWS_ACCOUNT_ID`, `AWS_ASSUME_ROLE_N
 1. Open the [Manual Production Release workflow](https://github.com/department-for-transport-BODS/abods/actions/workflows/manual-prod-release.yml) and select **Run workflow** on the default branch.
 2. Enter the **version** currently deployed to UAT, for example `v1.2.3`.
 3. The workflow reads the UAT backend and frontend entries in `bods-artefact-manifest`. It fails before making any changes unless both match the requested version and were built from the same commit.
-4. **Step 1** checks that the version tag is on that build commit. **build on merge** creates the tag when it builds the version, so later merges do not affect it.
-5. **Step 2** creates a draft [GitHub release](https://github.com/department-for-transport-BODS/abods/releases) with generated release notes. Review the draft while the deployment waits for approval.
-6. **Step 3** waits for approval through the `prod` environment's approval gate. After approval it checks that UAT still has the same artefacts, then deploys them to production using **deploy artefacts**. That workflow verifies they match the tagged commit and updates the `prod` entries in `bods-artefact-manifest`. After a successful deployment the release is published.
+4. **Verify release tag** checks that the version tag is on that build commit. **build on merge** creates the tag when it builds the version, so later merges do not affect it.
+5. **Create draft release** creates a draft [GitHub release](https://github.com/department-for-transport-BODS/abods/releases) with generated release notes. Review the draft while the deployment waits for approval, but do not publish it yourself.
+6. **Deploy to production** waits for approval through the `prod` environment's approval gate. After approval it checks that UAT still has the same artefacts, then deploys them to production using **deploy artefacts**. That workflow verifies they match the tagged commit and updates the `prod` entries in `bods-artefact-manifest`. If production already has these artefacts, the deployment is skipped.
+7. **Publish release** publishes the draft release after a successful deployment.
+
+> [!WARNING]
+>
+> Publishing the draft release manually triggers the legacy **deploy application** workflow against production. Leave publishing to the workflow.
 
 A failed deployment leaves the release in draft and does not update the manifest. The workflow can be re-run for the same version. The `prod` GitHub environment needs the configuration and AWS permissions described under **Promote to DEV, TEST and UAT**.
 
