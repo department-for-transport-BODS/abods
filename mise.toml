@@ -2,7 +2,6 @@
 awscli = "latest"
 usage = "latest"
 jq = "latest"
-serverless = "3.39.0"
 node = "24.19.0"
 
 [env]

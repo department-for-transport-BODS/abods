@@ -20,6 +20,7 @@ Run `mise r setup` to perform additional local setup.
 
 ## Prerequisites
 
+- **AWS SAM CLI and Docker**: Required to build and run the local API. Start Docker before running the application.
 - **AWS Session Manager Plugin**: Required for database proxy and SSM tasks. For mac users using brew this can be installed by running:
 
   ```sh
