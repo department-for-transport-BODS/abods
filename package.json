@@ -5,7 +5,7 @@
     "fmt:check": "prettier --check .",
     "postinstall": "(cd abods-api && npm install) && (cd frontend && npm install)",
     "db": "./scripts/db_connect.sh sandbox",
-    "start:api": "(cd abods-api && npm run start:local)",
+    "start:api": "(cd abods-api && npm run start:sam)",
     "start:app": "(cd frontend && npm run dev)",
     "start": "concurrently --kill-others \"npm run db\" \"npm run start:api\" \"npm run start:app\"",
     "pre-push": "(npm run lint:check) && (npm run fmt:check) && (npm run type-check)",
