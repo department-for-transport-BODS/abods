@@ -9,6 +9,7 @@ export default tseslint.config(
       "tests/",
       "dist/",
       ".build/",
+      ".aws-sam/",
       "src/types/generated.ts",
       "**/*.config.ts",
       "codegen.ts",
