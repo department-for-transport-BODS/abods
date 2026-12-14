@@ -17,7 +17,7 @@ default:
       watch: true
   local_start_api:
     parameters:
-      warm_containers: EAGER
+      warm_containers: LAZY
       region: "eu-west-2"
       parameter_overrides: ProjectName='abods'
         Environment='local'

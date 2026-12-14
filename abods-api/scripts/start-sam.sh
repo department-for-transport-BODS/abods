@@ -23,4 +23,6 @@ for name in \
   fi
 done
 
+# Keep Flask from overriding SAM's container settings with host .env values.
+export FLASK_SKIP_DOTENV=1
 exec sam local start-api --port 3000 "$@"
