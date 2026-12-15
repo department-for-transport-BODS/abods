@@ -20,7 +20,7 @@ build-RuntimeDependenciesLayer: cmd-exists-npm
 	rm "$(ARTIFACTS_DIR)/nodejs/package.json"
 
 build-lambda-common: cmd-exists-npm
-	npm install
+	@if [ "$(ABODS_LOCAL_BUILD)" = "1" ]; then npm ci; else npm install; fi
 	printf "{\"extends\": \"./tsconfig.json\", \"include\": [\"${HANDLER}\"] }" > tsconfig-only-handler.json
 	rm -rf dist
 	npm run build -- --build tsconfig-only-handler.json

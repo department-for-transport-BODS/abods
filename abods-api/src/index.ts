@@ -89,6 +89,8 @@ app.use(
   }),
 );
 
-const handler = serverlessExpress({ app });
+const handler = serverlessExpress<unknown, unknown>({ app });
+const localHandler = async (...args: Parameters<typeof handler>) =>
+  handler(...args);
 
-export default env !== "local" ? datadog(handler) : handler;
+export default env !== "local" ? datadog(handler) : localHandler;

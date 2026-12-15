@@ -34,7 +34,10 @@ const nextConfig = {
   env: {
     NEXT_PUBLIC_APP_VERSION: version,
     NEXT_GRAPHQL_API_BASE_URL:
-      process.env.NEXT_GRAPHQL_API_BASE_URL ?? "http://localhost:3000",
+      process.env.NEXT_GRAPHQL_API_BASE_URL ??
+      (process.env.NODE_ENV === "development"
+        ? "http://localhost:3000/graphql"
+        : "http://localhost:3000"),
   },
 };
 
