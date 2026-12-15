@@ -17,7 +17,7 @@ const jestConfig: JestConfigWithTsJest = {
       },
     ],
   },
-  testPathIgnorePatterns: ["/node_modules/", "/.build/"],
+  testPathIgnorePatterns: ["/node_modules/", "/.build/", "<rootDir>/dist/"],
   collectCoverage: true,
   collectCoverageFrom: [
     "src/resolvers/**/*.ts",
